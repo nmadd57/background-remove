@@ -5,11 +5,14 @@ running entirely in the browser. Nothing is uploaded.
 
 - `background-remove.html`: a page where you pick, drop or paste a picture,
   choose between picking the subject automatically or clicking the subjects to
-  keep, and download a transparent PNG. Live at
+  keep, clean up the result (remove specks, fill small holes, tighten or loosen
+  the edge, shrink or grow the cut-out, or paint with an Erase and Restore
+  brush), and download a transparent PNG. Live at
   [sticker.build/background-remove](https://sticker.build/background-remove).
 - `segment.js`: loads the model with onnxruntime-web (WebGPU, falling back to
   CPU), caches it in the browser, and turns a picture into a foreground mask.
-- `subject.js`: splits a mask into separate subjects so some can be dropped.
+- `subject.js`: splits a mask into separate subjects so some can be dropped, and
+  cleans masks up (specks, holes, shrink and grow).
 - `scripts/export-ben3.py`: converts BEN3 to the ONNX model the page uses.
 
 This repository is a submodule of
@@ -46,7 +49,7 @@ int8 model is slightly softer on fine edges such as foliage.
 
     pytest
 
-Needs Node.js. They cover splitting masks into subjects.
+Needs Node.js. They cover splitting masks into subjects and cleaning them up.
 
 ## License
 

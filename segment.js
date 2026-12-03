@@ -82,15 +82,16 @@ export function toInput(imageData) {
 }
 
 // Make the background transparent on `canvas` using a SIZE x SIZE mask of 0..1
-// foreground probabilities. Returns the share of pixels kept.
-export function applyMask(canvas, mask, size = SIZE) {
+// foreground probabilities. Values up to `low` become fully transparent and
+// from `high` fully opaque. Returns the share of pixels kept.
+export function applyMask(canvas, mask, size = SIZE, { low = 0.15, high = 0.85 } = {}) {
   const small = document.createElement("canvas");
   small.width = small.height = size;
   const sctx = small.getContext("2d");
   const maskPixels = sctx.createImageData(size, size);
   for (let i = 0; i < size * size; i++) {
     // Sharpen slightly so edges are not left half-transparent.
-    const m = Math.min(1, Math.max(0, (mask[i] - 0.15) / 0.7));
+    const m = Math.min(1, Math.max(0, (mask[i] - low) / (high - low)));
     const v = Math.round(m * 255);
     maskPixels.data[i * 4] = maskPixels.data[i * 4 + 1] = maskPixels.data[i * 4 + 2] = v;
     maskPixels.data[i * 4 + 3] = 255;

@@ -38,6 +38,28 @@ assert.strictEqual(kept[25 * size + 25], 1);
 const rest = s.selectedMask(mask, found, new Set([2]), true);
 assert.strictEqual(rest[5 * size + 5], 1);
 assert.strictEqual(rest[25 * size + 25], 0);
+
+// Cleaning up a mask.
+const clean = new Float32Array(size * size);
+const box = (x0, y0, x1, y1, v) => {
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) clean[y * size + x] = v;
+};
+box(5, 5, 35, 35, 1);       // subject, 900 pixels
+box(15, 15, 18, 18, 0);     // a 9 pixel hole inside it
+box(37, 37, 39, 39, 1);     // a 4 pixel speck
+const at = (m, x, y) => m[y * size + x];
+assert.strictEqual(at(s.cleanMask(clean, size), 16, 16), 0);
+assert.strictEqual(at(s.cleanMask(clean, size, { holes: 0.01 }), 16, 16), 1);   // 9 px is under 16
+assert.strictEqual(at(s.cleanMask(clean, size, { holes: 0.001 }), 16, 16), 0);  // limit is 1.6 px
+assert.strictEqual(at(s.cleanMask(clean, size), 38, 38), 1);
+assert.strictEqual(at(s.cleanMask(clean, size, { specks: 0.05 }), 38, 38), 0);
+assert.strictEqual(at(s.cleanMask(clean, size, { specks: 0.05 }), 20, 20), 1);
+const grown = s.cleanMask(clean, size, { grow: 2 });
+const shrunk = s.cleanMask(clean, size, { grow: -2 });
+assert.strictEqual(at(grown, 3, 20), 1);
+assert.strictEqual(at(grown, 1, 20), 0);
+assert.strictEqual(at(shrunk, 6, 20), 0);
+assert.strictEqual(at(shrunk, 8, 20), 1);
 """
 
 

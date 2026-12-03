@@ -27,6 +27,14 @@
     fieldset { border: 1px solid #8fb2d8; border-radius: 4px; display: flex; gap: 14px; margin: 0; padding: 4px 12px 8px; }
     legend { color: #fff1ad; padding: 0 6px; }
     #stage.choosing canvas { cursor: pointer; }
+    #stage.brushing canvas { cursor: crosshair; touch-action: none; }
+    .tune { width: min(92vw, 640px); background: #211f29; border-radius: 6px; padding: 10px 14px; display: grid;
+      grid-template-columns: auto 1fr auto; gap: 6px 10px; align-items: center; }
+    .tune output { min-width: 3.2em; text-align: right; color: #fff1ad; font-variant-numeric: tabular-nums; }
+    .tune .wide { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; }
+    .tune summary { grid-column: 1 / -1; color: #fff1ad; cursor: pointer; }
+    details.tune:not([open]) { display: block; }
+    input[type=range] { width: 100%; accent-color: #8fb2d8; }
   </style>
 </head>
 <body>
@@ -47,6 +55,22 @@
     </span>
   </div>
   <p id="tip" hidden>Click each subject to keep or drop it. Dropped ones are faded.</p>
+  <details class="tune" id="tune" hidden open>
+    <summary>Clean up</summary>
+    <label for="specks">Remove specks</label><input id="specks" type="range" min="0" max="20" value="0"><output id="specksV"></output>
+    <label for="holes">Fill small holes</label><input id="holes" type="range" min="0" max="50" value="0"><output id="holesV"></output>
+    <label for="cutoff">Edge cutoff</label><input id="cutoff" type="range" min="20" max="80" value="50"><output id="cutoffV"></output>
+    <label for="grow">Shrink / grow</label><input id="grow" type="range" min="-8" max="8" value="0"><output id="growV"></output>
+    <div class="wide">
+      <span>Touch up:</span>
+      <label><input type="radio" name="brush" value="off" checked> Off</label>
+      <label><input type="radio" name="brush" value="erase"> Erase</label>
+      <label><input type="radio" name="brush" value="restore"> Restore</label>
+      <label>Brush <input id="size" type="range" min="4" max="80" value="24" style="width:110px"></label>
+      <button type="button" id="undo" disabled>Undo stroke</button>
+      <button type="button" id="reset">Reset clean-up</button>
+    </div>
+  </details>
   <div id="stage"><canvas id="out"></canvas></div>
   <div class="row" id="actions" hidden>
     <label>Backdrop
@@ -57,20 +81,22 @@
         <option value="#8fb2d8">Blue</option>
       </select>
     </label>
-    <a class="button primary" id="download" download="background-removed.png">Download PNG</a>
+    <button class="primary" id="download" type="button">Download PNG</button>
     <button id="again" type="button">Another picture</button>
   </div>
   <script type="module">
     import { predictMask, applyMask } from "./segment.js";
-    import { labelComponents, largest, selectedMask, pickRegion } from "./subject.js";
+    import { labelComponents, largest, selectedMask, pickRegion, cleanMask } from "./subject.js";
 
     const MAX_SIDE = 4096;
     const SIZE = 512;
     const $ = (id) => document.getElementById(id);
     const status = $("status"), out = $("out"), stage = $("stage");
     let busy = false;
-    // The current picture: the original, the model's mask, its regions and the choice.
+    // The current picture: the original, the model's mask, its regions, the
+    // choice of subjects and the brush strokes drawn on top.
     let job = null;
+    let hint = "";
 
     const checker = "repeating-conic-gradient(#d4d4d4 0 25%, #fff 0 50%) 0 0 / 20px 20px";
     const backdrop = () => {
@@ -80,6 +106,7 @@
     $("backdrop").onchange = backdrop;
 
     const mode = () => document.querySelector("input[name=mode]:checked").value;
+    const brush = () => document.querySelector("input[name=brush]:checked").value;
     const clone = (canvas) => {
       const copy = document.createElement("canvas");
       copy.width = canvas.width;
@@ -88,37 +115,118 @@
       return copy;
     };
 
-    // Draw the preview and prepare the download for the current choice.
-    async function render() {
+    // Clean-up settings from the sliders.
+    const settings = () => ({
+      specks: Number($("specks").value) / 100,
+      holes: Number($("holes").value) / 1000,
+      cutoff: Number($("cutoff").value) / 100,
+      grow: Number($("grow").value),
+    });
+    const showValues = () => {
+      const s = settings();
+      $("specksV").textContent = s.specks ? `${Math.round(s.specks * 100)}%` : "Off";
+      $("holesV").textContent = s.holes ? `${(s.holes * 100).toFixed(1)}%` : "Off";
+      $("cutoffV").textContent = `${Math.round(s.cutoff * 100)}`;
+      $("growV").textContent = s.grow > 0 ? `+${s.grow}` : String(s.grow);
+    };
+
+    // One stroke segment on a canvas: erase makes it transparent, restore brings
+    // back the original picture exactly under the brush.
+    function paint(canvas, stroke, from, to) {
+      const ctx = canvas.getContext("2d");
+      const pad = stroke.width + 2;
+      const x = Math.max(0, Math.floor(Math.min(from.x, to.x) - pad)), y = Math.max(0, Math.floor(Math.min(from.y, to.y) - pad));
+      const w = Math.min(canvas.width, Math.ceil(Math.max(from.x, to.x) + pad)) - x;
+      const h = Math.min(canvas.height, Math.ceil(Math.max(from.y, to.y) + pad)) - y;
+      if (w <= 0 || h <= 0) return;
+      const line = (c) => {
+        c.lineCap = c.lineJoin = "round";
+        c.lineWidth = stroke.width;
+        c.beginPath();
+        c.moveTo(from.x - x, from.y - y);
+        c.lineTo(to.x - x + 0.01, to.y - y);
+        c.stroke();
+      };
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.translate(-x, -y);
+      ctx.lineCap = ctx.lineJoin = "round";
+      ctx.lineWidth = stroke.width;
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x + 0.01, to.y);
+      ctx.stroke();
+      ctx.restore();
+      if (stroke.mode === "restore") {
+        const piece = document.createElement("canvas");
+        piece.width = w;
+        piece.height = h;
+        const pc = piece.getContext("2d");
+        pc.strokeStyle = "#000";
+        line(pc);
+        pc.globalCompositeOperation = "source-in";
+        pc.drawImage(job.source, -x, -y);
+        ctx.drawImage(piece, x, y);
+      }
+    }
+
+    // The cut-out for the current settings, strokes included.
+    function cutout() {
+      const choosing = mode() === "choose";
+      const { cutoff } = settings();
+      let mask = choosing ? selectedMask(job.mask, job.regions, job.selected) : job.mask;
+      mask = cleanMask(mask, SIZE, settings());
+      const result = clone(job.source);
+      applyMask(result, mask, SIZE, { low: cutoff - 0.35, high: cutoff + 0.35 });
+      for (const stroke of job.strokes) {
+        for (let i = 1; i < stroke.points.length; i++) paint(result, stroke, stroke.points[i - 1], stroke.points[i]);
+      }
+      return result;
+    }
+
+    // Draw the preview for the current choice.
+    function render() {
       if (!job) return;
       const choosing = mode() === "choose";
-      const result = clone(job.source);
-      applyMask(result, choosing ? selectedMask(job.mask, job.regions, job.selected) : job.mask);
-      out.width = result.width;
-      out.height = result.height;
-      const ctx = out.getContext("2d");
-      ctx.clearRect(0, 0, out.width, out.height);
+      job.result = cutout();
+      out.width = job.result.width;
+      out.height = job.result.height;
+      job.ghost = null;
       if (choosing) {
-        const ghost = clone(job.source);
-        applyMask(ghost, selectedMask(job.mask, job.regions, job.selected, true));
-        ctx.globalAlpha = 0.3;
-        ctx.drawImage(ghost, 0, 0);
-        ctx.globalAlpha = 1;
+        job.ghost = clone(job.source);
+        applyMask(job.ghost, selectedMask(job.mask, job.regions, job.selected, true));
       }
-      ctx.drawImage(result, 0, 0);
-      stage.classList.toggle("choosing", choosing);
+      draw();
+      stage.classList.toggle("choosing", choosing && brush() === "off");
+      stage.classList.toggle("brushing", brush() !== "off");
       $("choices").hidden = $("tip").hidden = !choosing;
-      const blob = await new Promise((resolve) => result.toBlob(resolve, "image/png"));
-      URL.revokeObjectURL($("download").href);
-      $("download").href = URL.createObjectURL(blob);
-      $("download").download = `${job.name}-no-background.png`;
-      const found = choosing ? job.selected.size : 1;
-      status.textContent = !found
-        ? (choosing ? "Nothing is selected. Click a subject to keep it." : "No subject was found in this picture.")
+      $("undo").disabled = !job.strokes.length;
+      status.textContent = choosing && !job.selected.size
+        ? "Nothing is selected. Click a subject to keep it."
         : choosing
           ? `Keeping ${job.selected.size} of ${job.regions.areas.length - 1} subjects.`
-          : "Done.";
+          : hint || "Done.";
     }
+
+    function draw() {
+      const ctx = out.getContext("2d");
+      ctx.clearRect(0, 0, out.width, out.height);
+      if (job.ghost) {
+        ctx.globalAlpha = 0.3;
+        ctx.drawImage(job.ghost, 0, 0);
+        ctx.globalAlpha = 1;
+      }
+      ctx.drawImage(job.result, 0, 0);
+    }
+
+    // Re-render soon, once, however many slider events arrive.
+    let pending = false;
+    const later = () => {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(() => { pending = false; render(); });
+    };
 
     function chooseDefault() {
       job.selected = new Set([largest(job.regions)].filter(Boolean));
@@ -128,7 +236,7 @@
       if (busy || !file) return;
       if (!file.type.startsWith("image/")) { status.textContent = "That is not a picture."; return; }
       busy = true;
-      $("actions").hidden = $("subject").hidden = true;
+      $("actions").hidden = $("subject").hidden = $("tune").hidden = true;
       try {
         status.textContent = "Opening the picture…";
         const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
@@ -151,10 +259,11 @@
             : phase === "run" ? "Finding the subject… this can take up to a minute on a phone." : "Preparing…";
         });
         job = { name: file.name.replace(/\.[^.]+$/, "") || "background-removed", source, mask,
-          regions: labelComponents(mask, SIZE), selected: new Set() };
+          regions: labelComponents(mask, SIZE), selected: new Set(), strokes: [] };
         chooseDefault();
-        await render();
-        $("actions").hidden = $("subject").hidden = false;
+        resetCleanup(false);
+        render();
+        $("actions").hidden = $("subject").hidden = $("tune").hidden = false;
       } catch (error) {
         status.textContent = `Could not remove the background (${error?.message || error}).`;
         stage.classList.remove("shown");
@@ -163,22 +272,70 @@
       }
     }
 
-    for (const radio of document.querySelectorAll("input[name=mode]")) radio.onchange = render;
-    $("largest").onclick = () => { chooseDefault(); render(); };
+    function resetCleanup(redraw = true) {
+      $("specks").value = $("holes").value = $("grow").value = 0;
+      $("cutoff").value = 50;
+      showValues();
+      if (redraw) later();
+    }
+
+    for (const id of ["specks", "holes", "cutoff", "grow"]) $(id).oninput = () => { showValues(); later(); };
+    showValues();
+    $("reset").onclick = () => resetCleanup();
+    for (const radio of document.querySelectorAll("input[name=mode], input[name=brush]")) radio.onchange = later;
+    $("largest").onclick = () => { chooseDefault(); later(); };
     $("all").onclick = () => {
       job.selected = new Set(job.regions.areas.keys());
       job.selected.delete(0);
-      render();
+      later();
     };
-    out.onclick = (event) => {
-      if (!job || mode() !== "choose") return;
+    $("undo").onclick = () => { job.strokes.pop(); later(); };
+
+    // Pointer position in picture pixels.
+    const point = (event) => {
       const rect = out.getBoundingClientRect();
-      const x = ((event.clientX - rect.left) / rect.width) * SIZE;
-      const y = ((event.clientY - rect.top) / rect.height) * SIZE;
-      const region = pickRegion(job.regions, SIZE, x, y);
-      if (!region) return;
-      if (!job.selected.delete(region)) job.selected.add(region);
-      render();
+      return { x: ((event.clientX - rect.left) * out.width) / rect.width, y: ((event.clientY - rect.top) * out.height) / rect.height };
+    };
+    let stroke = null;
+    out.onpointerdown = (event) => {
+      if (!job || event.button > 0) return;
+      if (brush() === "off") {
+        if (mode() !== "choose") return;
+        const p = point(event);
+        const region = pickRegion(job.regions, SIZE, (p.x / out.width) * SIZE, (p.y / out.height) * SIZE);
+        if (!region) return;
+        if (!job.selected.delete(region)) job.selected.add(region);
+        later();
+        return;
+      }
+      out.setPointerCapture(event.pointerId);
+      const rect = out.getBoundingClientRect();
+      const width = (Number($("size").value) * out.width) / rect.width;
+      stroke = { mode: brush(), width, points: [point(event)] };
+      job.strokes.push(stroke);
+      paint(job.result, stroke, stroke.points[0], stroke.points[0]);
+      draw();
+    };
+    out.onpointermove = (event) => {
+      if (!stroke) return;
+      const to = point(event);
+      paint(job.result, stroke, stroke.points.at(-1), to);
+      stroke.points.push(to);
+      draw();
+    };
+    out.onpointerup = out.onpointercancel = () => {
+      if (stroke) $("undo").disabled = false;
+      stroke = null;
+    };
+
+    $("download").onclick = async () => {
+      if (!job) return;
+      const blob = await new Promise((resolve) => job.result.toBlob(resolve, "image/png"));
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `${job.name}-no-background.png`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
     };
 
     const choose = () => $("file").click();
