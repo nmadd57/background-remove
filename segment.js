@@ -13,6 +13,8 @@ const CACHE_NAME = "sticker-build-models";
 export const SIZE = 512;
 
 let sessionPromise = null;
+// The session runs one picture at a time.
+let running = Promise.resolve();
 
 export const modelUrl = () => globalThis.BEN3_MODEL_URL || MODEL_URL;
 
@@ -130,7 +132,9 @@ export async function predictMask(canvas, onProgress) {
   ctx.drawImage(canvas, 0, 0, SIZE, SIZE);
   const input = new ort.Tensor("float32", toInput(ctx.getImageData(0, 0, SIZE, SIZE)), [1, 3, SIZE, SIZE]);
   onProgress?.("run", 0);
-  const result = await session.run({ [session.inputNames[0]]: input });
+  const run = running.then(() => session.run({ [session.inputNames[0]]: input }));
+  running = run.catch(() => {});
+  const result = await run;
   return Float32Array.from(result[session.outputNames[0]].data);
 }
 

@@ -128,3 +128,46 @@ export function cleanMask(mask, size, { holes = 0, specks = 0, grow = 0 } = {}) 
   if (grow) out = spread(out, size, Math.abs(Math.round(grow)), grow > 0);
   return out;
 }
+
+// Each region as { id, share, box }, where share is its part of the picture and
+// box is [left, top, right, bottom] in pixels of a width x height picture.
+export function describeRegions({ labels, areas }, size, width, height) {
+  const edges = areas.map(() => [size, size, 0, 0]);
+  for (let i = 0; i < labels.length; i++) {
+    if (!labels[i]) continue;
+    const box = edges[labels[i]], x = i % size, y = (i - x) / size;
+    box[0] = Math.min(box[0], x);
+    box[1] = Math.min(box[1], y);
+    box[2] = Math.max(box[2], x + 1);
+    box[3] = Math.max(box[3], y + 1);
+  }
+  return areas.slice(1).map((area, i) => ({
+    id: i + 1,
+    share: area / labels.length,
+    box: edges[i + 1].map((v, side) => Math.round((v / size) * (side % 2 ? height : width))),
+  }));
+}
+
+// The set of regions to keep. `subjects` is "all" (the default), "largest" or a
+// list of region numbers; `at` instead lists [x, y] points, in pixels of the
+// width x height picture, whose regions are kept.
+export function chooseRegions(regions, size, width, height, { subjects, at } = {}) {
+  const every = [...regions.areas.keys()].slice(1);
+  if (at !== undefined) {
+    if (subjects !== undefined) throw new RangeError("Use either subjects or at, not both");
+    if (!Array.isArray(at) || !at.length) throw new RangeError("at must be a list of [x, y] points");
+    return new Set(at.map((point) => {
+      const [x, y] = point;
+      if (!(x >= 0 && x <= width && y >= 0 && y <= height)) throw new RangeError(`at: [${point}] is not inside the picture`);
+      const region = pickRegion(regions, size, (x / width) * size, (y / height) * size);
+      if (!region) throw new RangeError(`There is no subject at [${point}]`);
+      return region;
+    }));
+  }
+  if (subjects === undefined || subjects === "all") return new Set(every);
+  if (subjects === "largest") return new Set([largest(regions)].filter(Boolean));
+  if (!Array.isArray(subjects) || !subjects.every((id) => every.includes(id))) {
+    throw new RangeError(`subjects must be "all", "largest" or a list of numbers from 1 to ${every.length}`);
+  }
+  return new Set(subjects);
+}

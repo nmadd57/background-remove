@@ -76,10 +76,10 @@
     <button id="again" type="button">Another picture</button>
   </div>
   <script type="module">
+    import { openPicture } from "./api.js";
     import { predictMask, applyMask } from "./segment.js";
     import { labelComponents, largest, selectedMask, pickRegion, cleanMask } from "./subject.js";
 
-    const MAX_SIDE = 4096;
     const SIZE = 512;
     const $ = (id) => document.getElementById(id);
     const status = $("status"), out = $("out"), stage = $("stage");
@@ -221,15 +221,7 @@
       $("actions").hidden = $("subject").hidden = $("tip").hidden = $("tune").hidden = true;
       try {
         status.textContent = "Opening the picture…";
-        const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-        const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
-        const source = document.createElement("canvas");
-        source.width = Math.max(1, Math.round(bitmap.width * scale));
-        source.height = Math.max(1, Math.round(bitmap.height * scale));
-        const ctx = source.getContext("2d", { willReadFrequently: true });
-        ctx.imageSmoothingQuality = "high";
-        ctx.drawImage(bitmap, 0, 0, source.width, source.height);
-        bitmap.close();
+        const source = await openPicture(file);
         out.width = source.width;
         out.height = source.height;
         out.getContext("2d").drawImage(source, 0, 0);

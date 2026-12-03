@@ -39,6 +39,21 @@ const rest = s.selectedMask(mask, found, new Set([2]), true);
 assert.strictEqual(rest[5 * size + 5], 1);
 assert.strictEqual(rest[25 * size + 25], 0);
 
+// Describing and choosing subjects, for a picture twice as wide as tall.
+const described = s.describeRegions(found, size, 80, 40);
+assert.deepStrictEqual(described.map((r) => r.id), [1, 2]);
+assert.deepStrictEqual(described[0].box, [4, 2, 24, 12]);
+assert.strictEqual(described[1].share, 324 / 1600);
+const keep = (options) => [...s.chooseRegions(found, size, 80, 40, options)];
+assert.deepStrictEqual(keep(), [1, 2]);
+assert.deepStrictEqual(keep({ subjects: 'largest' }), [2]);
+assert.deepStrictEqual(keep({ subjects: [1] }), [1]);
+assert.deepStrictEqual(keep({ at: [[50, 22], [10, 5]] }), [2, 1]);
+for (const bad of [{ subjects: [3] }, { subjects: 'x' }, { at: [] }, { at: [[78, 2]] },
+                   { at: [[99, 1]] }, { at: [[10, 5]], subjects: 'all' }]) {
+  assert.throws(() => keep(bad), RangeError, JSON.stringify(bad));
+}
+
 // Cleaning up a mask.
 const clean = new Float32Array(size * size);
 const box = (x0, y0, x1, y1, v) => {
