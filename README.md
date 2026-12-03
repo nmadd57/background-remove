@@ -4,8 +4,7 @@ Cuts the background out of any picture with [BEN3](https://github.com/PramaLLC/B
 running entirely in the browser. Nothing is uploaded.
 
 - `background-remove.html`: a page where you pick, drop or paste a picture,
-  choose between picking the subject automatically or clicking the subjects to
-  keep, clean up the result (remove specks, fill small holes, tighten or loosen
+  click the subjects to keep or drop (all are kept to start with), clean up the result (remove specks, fill small holes, tighten or loosen
   the edge, shrink or grow the cut-out, or paint with an Erase and Restore
   brush), and download a transparent PNG. Live at
   [sticker.build/background-remove](https://sticker.build/background-remove).

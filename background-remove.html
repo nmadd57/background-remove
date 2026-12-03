@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#211f29">
   <style>
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body { margin: 0; min-height: 100vh; font-family: system-ui, sans-serif; background: #17161d; color: #f4f2fa;
       display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px; }
     h1 { margin: 0; font-size: 1.3rem; color: #fff1ad; }
@@ -24,8 +25,6 @@
     #stage canvas { max-width: min(92vw, 900px); max-height: 65vh; width: auto; height: auto; }
     #status { min-height: 1.4em; }
     label { color: #d9d6e6; }
-    fieldset { border: 1px solid #8fb2d8; border-radius: 4px; display: flex; gap: 14px; margin: 0; padding: 4px 12px 8px; }
-    legend { color: #fff1ad; padding: 0 6px; }
     #stage.choosing canvas { cursor: pointer; }
     #stage.brushing canvas { cursor: crosshair; touch-action: none; }
     .tune { width: min(92vw, 640px); background: #211f29; border-radius: 6px; padding: 10px 14px; display: grid;
@@ -33,7 +32,6 @@
     .tune output { min-width: 3.2em; text-align: right; color: #fff1ad; font-variant-numeric: tabular-nums; }
     .tune .wide { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; }
     .tune summary { grid-column: 1 / -1; color: #fff1ad; cursor: pointer; }
-    details.tune:not([open]) { display: block; }
     input[type=range] { width: 100%; accent-color: #8fb2d8; }
   </style>
 </head>
@@ -44,17 +42,10 @@
   <input id="file" type="file" accept="image/*" hidden>
   <div id="status" role="status"></div>
   <div class="row" id="subject" hidden>
-    <fieldset>
-      <legend>Subject</legend>
-      <label><input type="radio" name="mode" value="auto" checked> Pick automatically</label>
-      <label><input type="radio" name="mode" value="choose"> I'll choose</label>
-    </fieldset>
-    <span id="choices" hidden>
-      <button type="button" id="largest">Largest only</button>
-      <button type="button" id="all">Select all</button>
-    </span>
+    <button type="button" id="largest">Largest only</button>
+    <button type="button" id="all">Select all</button>
   </div>
-  <p id="tip" hidden>Click each subject to keep or drop it. Dropped ones are faded.</p>
+  <p id="tip" hidden>Click a subject to keep or drop it. Dropped ones are faded.</p>
   <details class="tune" id="tune" hidden open>
     <summary>Clean up</summary>
     <label for="specks">Remove specks</label><input id="specks" type="range" min="0" max="20" value="0"><output id="specksV"></output>
@@ -96,7 +87,6 @@
     // The current picture: the original, the model's mask, its regions, the
     // choice of subjects and the brush strokes drawn on top.
     let job = null;
-    let hint = "";
 
     const checker = "repeating-conic-gradient(#d4d4d4 0 25%, #fff 0 50%) 0 0 / 20px 20px";
     const backdrop = () => {
@@ -105,7 +95,6 @@
     };
     $("backdrop").onchange = backdrop;
 
-    const mode = () => document.querySelector("input[name=mode]:checked").value;
     const brush = () => document.querySelector("input[name=brush]:checked").value;
     const clone = (canvas) => {
       const copy = document.createElement("canvas");
@@ -173,10 +162,8 @@
 
     // The cut-out for the current settings, strokes included.
     function cutout() {
-      const choosing = mode() === "choose";
       const { cutoff } = settings();
-      let mask = choosing ? selectedMask(job.mask, job.regions, job.selected) : job.mask;
-      mask = cleanMask(mask, SIZE, settings());
+      const mask = cleanMask(selectedMask(job.mask, job.regions, job.selected), SIZE, settings());
       const result = clone(job.source);
       applyMask(result, mask, SIZE, { low: cutoff - 0.35, high: cutoff + 0.35 });
       for (const stroke of job.strokes) {
@@ -188,25 +175,21 @@
     // Draw the preview for the current choice.
     function render() {
       if (!job) return;
-      const choosing = mode() === "choose";
       job.result = cutout();
       out.width = job.result.width;
       out.height = job.result.height;
-      job.ghost = null;
-      if (choosing) {
-        job.ghost = clone(job.source);
-        applyMask(job.ghost, selectedMask(job.mask, job.regions, job.selected, true));
-      }
+      job.ghost = clone(job.source);
+      applyMask(job.ghost, selectedMask(job.mask, job.regions, job.selected, true));
       draw();
-      stage.classList.toggle("choosing", choosing && brush() === "off");
+      stage.classList.toggle("choosing", brush() === "off");
       stage.classList.toggle("brushing", brush() !== "off");
-      $("choices").hidden = $("tip").hidden = !choosing;
       $("undo").disabled = !job.strokes.length;
-      status.textContent = choosing && !job.selected.size
-        ? "Nothing is selected. Click a subject to keep it."
-        : choosing
-          ? `Keeping ${job.selected.size} of ${job.regions.areas.length - 1} subjects.`
-          : hint || "Done.";
+      const total = job.regions.areas.length - 1;
+      status.textContent = !total
+        ? "No subject was found in this picture."
+        : !job.selected.size
+          ? "Nothing is selected. Click a subject to keep it."
+          : total === 1 ? "Done." : `Keeping ${job.selected.size} of ${total} subjects.`;
     }
 
     function draw() {
@@ -228,15 +211,14 @@
       requestAnimationFrame(() => { pending = false; render(); });
     };
 
-    function chooseDefault() {
-      job.selected = new Set([largest(job.regions)].filter(Boolean));
-    }
+    const largestOnly = () => { job.selected = new Set([largest(job.regions)].filter(Boolean)); };
+    const selectAll = () => { job.selected = new Set([...job.regions.areas.keys()].slice(1)); };
 
     async function process(file) {
       if (busy || !file) return;
       if (!file.type.startsWith("image/")) { status.textContent = "That is not a picture."; return; }
       busy = true;
-      $("actions").hidden = $("subject").hidden = $("tune").hidden = true;
+      $("actions").hidden = $("subject").hidden = $("tip").hidden = $("tune").hidden = true;
       try {
         status.textContent = "Opening the picture…";
         const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
@@ -260,10 +242,10 @@
         });
         job = { name: file.name.replace(/\.[^.]+$/, "") || "background-removed", source, mask,
           regions: labelComponents(mask, SIZE), selected: new Set(), strokes: [] };
-        chooseDefault();
+        selectAll();
         resetCleanup(false);
         render();
-        $("actions").hidden = $("subject").hidden = $("tune").hidden = false;
+        $("actions").hidden = $("subject").hidden = $("tip").hidden = $("tune").hidden = false;
       } catch (error) {
         status.textContent = `Could not remove the background (${error?.message || error}).`;
         stage.classList.remove("shown");
@@ -282,13 +264,9 @@
     for (const id of ["specks", "holes", "cutoff", "grow"]) $(id).oninput = () => { showValues(); later(); };
     showValues();
     $("reset").onclick = () => resetCleanup();
-    for (const radio of document.querySelectorAll("input[name=mode], input[name=brush]")) radio.onchange = later;
-    $("largest").onclick = () => { chooseDefault(); later(); };
-    $("all").onclick = () => {
-      job.selected = new Set(job.regions.areas.keys());
-      job.selected.delete(0);
-      later();
-    };
+    for (const radio of document.querySelectorAll("input[name=brush]")) radio.onchange = later;
+    $("largest").onclick = () => { largestOnly(); later(); };
+    $("all").onclick = () => { selectAll(); later(); };
     $("undo").onclick = () => { job.strokes.pop(); later(); };
 
     // Pointer position in picture pixels.
@@ -300,7 +278,6 @@
     out.onpointerdown = (event) => {
       if (!job || event.button > 0) return;
       if (brush() === "off") {
-        if (mode() !== "choose") return;
         const p = point(event);
         const region = pickRegion(job.regions, SIZE, (p.x / out.width) * SIZE, (p.y / out.height) * SIZE);
         if (!region) return;
