@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Background remover</title>
+  <meta name="theme-color" content="#211f29">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; font-family: system-ui, sans-serif; background: #17161d; color: #f4f2fa;
+      display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px; }
+    h1 { margin: 0; font-size: 1.3rem; color: #fff1ad; }
+    p { margin: 0; color: #d9d6e6; max-width: 640px; text-align: center; font-size: .95rem; }
+    .drop { width: min(92vw, 640px); padding: 28px 16px; border: 2px dashed #8fb2d8; border-radius: 6px; background: #211f29;
+      text-align: center; cursor: pointer; }
+    .drop.over { background: #2c3a4d; }
+    button, .button { font: inherit; padding: 8px 16px; border: 0; border-radius: 4px; background: #8fb2d8; color: #2b2a27;
+      cursor: pointer; text-decoration: none; display: inline-block; }
+    button.primary, .button.primary { background: #fff1ad; }
+    button:disabled { opacity: .5; cursor: default; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center; }
+    #stage { display: none; line-height: 0; border-radius: 4px; overflow: hidden; }
+    #stage.shown { display: block; }
+    #stage canvas { max-width: min(92vw, 900px); max-height: 65vh; width: auto; height: auto; }
+    #status { min-height: 1.4em; }
+    label { color: #d9d6e6; }
+    fieldset { border: 1px solid #8fb2d8; border-radius: 4px; display: flex; gap: 14px; margin: 0; padding: 4px 12px 8px; }
+    legend { color: #fff1ad; padding: 0 6px; }
+    #stage.choosing canvas { cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h1>Background remover</h1>
+  <p>Pick, drop or paste any picture. The subject is cut out on your device with BEN3 and nothing is uploaded. The first use downloads about 200 MB, which your browser keeps.</p>
+  <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose a picture">Drop a picture here, paste one, or click to choose</div>
+  <input id="file" type="file" accept="image/*" hidden>
+  <div id="status" role="status"></div>
+  <div class="row" id="subject" hidden>
+    <fieldset>
+      <legend>Subject</legend>
+      <label><input type="radio" name="mode" value="auto" checked> Pick automatically</label>
+      <label><input type="radio" name="mode" value="choose"> I'll choose</label>
+    </fieldset>
+    <span id="choices" hidden>
+      <button type="button" id="largest">Largest only</button>
+      <button type="button" id="all">Select all</button>
+    </span>
+  </div>
+  <p id="tip" hidden>Click each subject to keep or drop it. Dropped ones are faded.</p>
+  <div id="stage"><canvas id="out"></canvas></div>
+  <div class="row" id="actions" hidden>
+    <label>Backdrop
+      <select id="backdrop">
+        <option value="checker">Checkerboard</option>
+        <option value="#ffffff">White</option>
+        <option value="#000000">Black</option>
+        <option value="#8fb2d8">Blue</option>
+      </select>
+    </label>
+    <a class="button primary" id="download" download="background-removed.png">Download PNG</a>
+    <button id="again" type="button">Another picture</button>
+  </div>
+  <script type="module">
+    import { predictMask, applyMask } from "./segment.js";
+    import { labelComponents, largest, selectedMask, pickRegion } from "./subject.js";
+
+    const MAX_SIDE = 4096;
+    const SIZE = 512;
+    const $ = (id) => document.getElementById(id);
+    const status = $("status"), out = $("out"), stage = $("stage");
+    let busy = false;
+    // The current picture: the original, the model's mask, its regions and the choice.
+    let job = null;
+
+    const checker = "repeating-conic-gradient(#d4d4d4 0 25%, #fff 0 50%) 0 0 / 20px 20px";
+    const backdrop = () => {
+      const v = $("backdrop").value;
+      stage.style.background = v === "checker" ? checker : v;
+    };
+    $("backdrop").onchange = backdrop;
+
+    const mode = () => document.querySelector("input[name=mode]:checked").value;
+    const clone = (canvas) => {
+      const copy = document.createElement("canvas");
+      copy.width = canvas.width;
+      copy.height = canvas.height;
+      copy.getContext("2d", { willReadFrequently: true }).drawImage(canvas, 0, 0);
+      return copy;
+    };
+
+    // Draw the preview and prepare the download for the current choice.
+    async function render() {
+      if (!job) return;
+      const choosing = mode() === "choose";
+      const result = clone(job.source);
+      applyMask(result, choosing ? selectedMask(job.mask, job.regions, job.selected) : job.mask);
+      out.width = result.width;
+      out.height = result.height;
+      const ctx = out.getContext("2d");
+      ctx.clearRect(0, 0, out.width, out.height);
+      if (choosing) {
+        const ghost = clone(job.source);
+        applyMask(ghost, selectedMask(job.mask, job.regions, job.selected, true));
+        ctx.globalAlpha = 0.3;
+        ctx.drawImage(ghost, 0, 0);
+        ctx.globalAlpha = 1;
+      }
+      ctx.drawImage(result, 0, 0);
+      stage.classList.toggle("choosing", choosing);
+      $("choices").hidden = $("tip").hidden = !choosing;
+      const blob = await new Promise((resolve) => result.toBlob(resolve, "image/png"));
+      URL.revokeObjectURL($("download").href);
+      $("download").href = URL.createObjectURL(blob);
+      $("download").download = `${job.name}-no-background.png`;
+      const found = choosing ? job.selected.size : 1;
+      status.textContent = !found
+        ? (choosing ? "Nothing is selected. Click a subject to keep it." : "No subject was found in this picture.")
+        : choosing
+          ? `Keeping ${job.selected.size} of ${job.regions.areas.length - 1} subjects.`
+          : "Done.";
+    }
+
+    function chooseDefault() {
+      job.selected = new Set([largest(job.regions)].filter(Boolean));
+    }
+
+    async function process(file) {
+      if (busy || !file) return;
+      if (!file.type.startsWith("image/")) { status.textContent = "That is not a picture."; return; }
+      busy = true;
+      $("actions").hidden = $("subject").hidden = true;
+      try {
+        status.textContent = "Opening the picture…";
+        const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+        const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+        const source = document.createElement("canvas");
+        source.width = Math.max(1, Math.round(bitmap.width * scale));
+        source.height = Math.max(1, Math.round(bitmap.height * scale));
+        const ctx = source.getContext("2d", { willReadFrequently: true });
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(bitmap, 0, 0, source.width, source.height);
+        bitmap.close();
+        out.width = source.width;
+        out.height = source.height;
+        out.getContext("2d").drawImage(source, 0, 0);
+        backdrop();
+        stage.classList.add("shown");
+        const mask = await predictMask(source, (phase, fraction) => {
+          status.textContent = phase === "download"
+            ? `Downloading the model (first time only)… ${Math.round(fraction * 100)}%`
+            : phase === "run" ? "Finding the subject… this can take up to a minute on a phone." : "Preparing…";
+        });
+        job = { name: file.name.replace(/\.[^.]+$/, "") || "background-removed", source, mask,
+          regions: labelComponents(mask, SIZE), selected: new Set() };
+        chooseDefault();
+        await render();
+        $("actions").hidden = $("subject").hidden = false;
+      } catch (error) {
+        status.textContent = `Could not remove the background (${error?.message || error}).`;
+        stage.classList.remove("shown");
+      } finally {
+        busy = false;
+      }
+    }
+
+    for (const radio of document.querySelectorAll("input[name=mode]")) radio.onchange = render;
+    $("largest").onclick = () => { chooseDefault(); render(); };
+    $("all").onclick = () => {
+      job.selected = new Set(job.regions.areas.keys());
+      job.selected.delete(0);
+      render();
+    };
+    out.onclick = (event) => {
+      if (!job || mode() !== "choose") return;
+      const rect = out.getBoundingClientRect();
+      const x = ((event.clientX - rect.left) / rect.width) * SIZE;
+      const y = ((event.clientY - rect.top) / rect.height) * SIZE;
+      const region = pickRegion(job.regions, SIZE, x, y);
+      if (!region) return;
+      if (!job.selected.delete(region)) job.selected.add(region);
+      render();
+    };
+
+    const choose = () => $("file").click();
+    $("drop").onclick = choose;
+    $("drop").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } };
+    $("again").onclick = choose;
+    $("file").onchange = () => { process($("file").files[0]); $("file").value = ""; };
+    addEventListener("dragover", (e) => { e.preventDefault(); $("drop").classList.add("over"); });
+    addEventListener("dragleave", () => $("drop").classList.remove("over"));
+    addEventListener("drop", (e) => {
+      e.preventDefault();
+      $("drop").classList.remove("over");
+      process(e.dataTransfer.files[0]);
+    });
+    addEventListener("paste", (e) => process([...e.clipboardData.files][0]));
+  </script>
+</body>
+</html>
